@@ -8,8 +8,6 @@ apply(plugin = "com.google.devtools.ksp")
 apply(plugin = "com.google.gms.google-services")
 apply(plugin = "com.google.firebase.crashlytics")
 
-configurations.create("ksp")
-
 android {
     namespace = "com.kail.location"
     compileSdk = 36
