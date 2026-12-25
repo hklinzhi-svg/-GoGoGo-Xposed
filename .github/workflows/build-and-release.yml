@@ -23,6 +23,11 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      - name: Accept Android licenses and install NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;29.0.13846066"
+
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
