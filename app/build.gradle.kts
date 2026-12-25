@@ -8,6 +8,8 @@ apply(plugin = "com.google.devtools.ksp")
 apply(plugin = "com.google.gms.google-services")
 apply(plugin = "com.google.firebase.crashlytics")
 
+configurations.create("ksp")
+
 android {
     namespace = "com.kail.location"
     compileSdk = 36
@@ -475,7 +477,7 @@ dependencies {
     val room_version = "2.7.0"
     implementation("androidx.room:room-runtime:$room_version")
     implementation("androidx.room:room-ktx:$room_version")
-    ksp("androidx.room:room-compiler:$room_version")
+    add("ksp", "androidx.room:room-compiler:$room_version")
 
     // NewBlackbox sandbox core module
     implementation(project(":NewBlackbox:Bcore"))
