@@ -15,6 +15,8 @@ buildscript {
     }
     dependencies {
         classpath("com.google.devtools.ksp:symbol-processing-gradle-plugin:2.2.0-2.0.2")
+        classpath("com.google.gms:google-services:4.4.4")
+        classpath("com.google.firebase:firebase-crashlytics-gradle:3.0.7")
     }
 }
 
@@ -23,6 +25,4 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.compose) apply false
-    id("com.google.gms.google-services") version "4.4.4" apply false
-    id("com.google.firebase.crashlytics") version "3.0.7" apply false
 }
