@@ -44,8 +44,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           apk=$(find app/build/outputs/apk/debug -name "*.apk" -type f | head -n 1)
-          cp "$apk" "-GoGoGo-Xposed-${GITHUB_REF_NAME}.apk"
+          cp -- "$apk" "./-GoGoGo-Xposed-${GITHUB_REF_NAME}.apk"
           gh release create "$GITHUB_REF_NAME" \
-            "-GoGoGo-Xposed-${GITHUB_REF_NAME}.apk" \
+            "./-GoGoGo-Xposed-${GITHUB_REF_NAME}.apk" \
             --title "-GoGoGo-Xposed ${GITHUB_REF_NAME}" \
             --generate-notes
