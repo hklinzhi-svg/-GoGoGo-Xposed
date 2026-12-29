@@ -438,14 +438,23 @@ object RootDeployer {
         return false
     }
 
-    private fun waitForJavaBootstrapSignal(context: Context?, timeoutMs: Long = 4000L): String? {
+    private fun waitForJavaBootstrapSignal(context: Context?, timeoutMs: Long = 30_000L): String? {
         val ackFile = context?.let { RootControlPaths.ackPath(it) } ?: RootControlPaths.LEGACY_ACK_PATH
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val ack = rootCmd("cat $ackFile 2>/dev/null", 1500L).trim()
             if (ack.isNotBlank()) {
                 val status = parseKeyValue(ack)["status"] ?: "unknown"
-                return "控制线程 ack=$status"
+                if (status.contains("error", ignoreCase = true) ||
+                    status.contains("failed", ignoreCase = true) ||
+                    status.contains("aborted", ignoreCase = true)
+                ) {
+                    KailLog.w(null, TAG, "Java bootstrap control ack reported failure: $ack")
+                    return null
+                }
+                if (status != "unknown") {
+                    return "控制线程 ack=$status"
+                }
             }
 
             val state = rootCmd("cat $BOOTSTRAP_STATE_FILE 2>/dev/null", 1500L).trim()
