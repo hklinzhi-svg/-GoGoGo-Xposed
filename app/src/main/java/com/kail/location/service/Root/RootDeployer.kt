@@ -434,7 +434,10 @@ object RootDeployer {
             if (state.isNotBlank()) {
                 val values = parseKeyValue(state)
                 val statePid = values["pid"].orEmpty()
-                if (targetSystemServerPid.isNotBlank() && statePid != targetSystemServerPid) {
+                if (targetSystemServerPid.isBlank()) {
+                    KailLog.w(null, TAG, "tryXposedBridge: target system_server pid unavailable")
+                    return false
+                } else if (statePid != targetSystemServerPid) {
                     if (lastIgnoredPid != statePid) {
                         KailLog.w(null, TAG, "tryXposedBridge: ignoring state from pid=$statePid; target pid=$targetSystemServerPid")
                         lastIgnoredPid = statePid
@@ -445,7 +448,10 @@ object RootDeployer {
                         .mapNotNull { line -> line.removePrefix("event=").takeIf { it != line } }
                         .toList()
                     val lastEvent = events.lastOrNull().orEmpty()
-                    if (lastEvent.contains("error", ignoreCase = true) || lastEvent.contains("aborted", ignoreCase = true)) {
+                    if (lastEvent.contains("error", ignoreCase = true) ||
+                        lastEvent.contains("runtime_error", ignoreCase = true) ||
+                        lastEvent.contains("aborted", ignoreCase = true)
+                    ) {
                         KailLog.w(null, TAG, "tryXposedBridge: injectdex_state shows failure: ${state.take(200)}")
                         return false
                     }
@@ -478,7 +484,10 @@ object RootDeployer {
                 val values = parseKeyValue(ack)
                 val ackPid = values["pid"].orEmpty()
                 val status = values["status"] ?: "unknown"
-                if (targetSystemServerPid.isNotBlank() && ackPid != targetSystemServerPid) {
+                if (targetSystemServerPid.isBlank()) {
+                    KailLog.w(null, TAG, "Target system_server pid unavailable; rejecting bootstrap ack")
+                    return null
+                } else if (ackPid != targetSystemServerPid) {
                     if (lastIgnoredPid != ackPid) {
                         KailLog.w(null, TAG, "Ignoring bootstrap ack from pid=$ackPid; target pid=$targetSystemServerPid")
                         lastIgnoredPid = ackPid
@@ -487,6 +496,7 @@ object RootDeployer {
                 } else if (
                     status.contains("error", ignoreCase = true) ||
                     status.contains("failed", ignoreCase = true) ||
+                    status.contains("init_failed", ignoreCase = true) ||
                     status.contains("aborted", ignoreCase = true)
                 ) {
                     KailLog.w(null, TAG, "Java bootstrap control ack reported failure: $ack")
@@ -503,7 +513,10 @@ object RootDeployer {
             if (state.isNotBlank()) {
                 val values = parseKeyValue(state)
                 val statePid = values["pid"].orEmpty()
-                if (targetSystemServerPid.isNotBlank() && statePid != targetSystemServerPid) {
+                if (targetSystemServerPid.isBlank()) {
+                    KailLog.w(null, TAG, "Target system_server pid unavailable; rejecting bootstrap state")
+                    return null
+                } else if (statePid != targetSystemServerPid) {
                     if (lastIgnoredPid != statePid) {
                         KailLog.w(null, TAG, "Ignoring bootstrap state from pid=$statePid; target pid=$targetSystemServerPid")
                         lastIgnoredPid = statePid
@@ -514,7 +527,10 @@ object RootDeployer {
                         .mapNotNull { line -> line.removePrefix("event=").takeIf { it != line } }
                         .toList()
                     val lastEvent = events.lastOrNull().orEmpty()
-                    if (lastEvent.contains("error", ignoreCase = true) || lastEvent.contains("aborted", ignoreCase = true)) {
+                    if (lastEvent.contains("error", ignoreCase = true) ||
+                        lastEvent.contains("runtime_error", ignoreCase = true) ||
+                        lastEvent.contains("aborted", ignoreCase = true)
+                    ) {
                         KailLog.w(null, TAG, "Java bootstrap reported failure: $lastEvent")
                         return null
                     }
@@ -532,7 +548,7 @@ object RootDeployer {
     }
 
     private fun isTargetSystemServerCurrent(targetPid: String): Boolean =
-        targetPid.isBlank() || systemServerPid() == targetPid
+        targetPid.isNotBlank() && systemServerPid() == targetPid
 
     private fun parseKeyValue(raw: String): Map<String, String> {
         return raw.lineSequence().mapNotNull { line ->
@@ -1053,16 +1069,23 @@ object RootDeployer {
             )
             val deadline = System.currentTimeMillis() + timeoutMs
             var alive = false
+            val targetPid = systemServerPid()
             while (System.currentTimeMillis() < deadline) {
                 val ack = parseKeyValue(rootCmd("cat $ackPath 2>/dev/null", 1500L))
                 when (ack["status"]) {
                     "applied" -> {
-                        if (ack["pid"] == systemServerPid()) {
+                        if (targetPid.isNotBlank() &&
+                            ack["pid"].orEmpty() == targetPid &&
+                            systemServerPid() == targetPid
+                        ) {
                             alive = true
                             break
                         }
                     }
-                    "error" -> break
+                    "error",
+                    "init_failed",
+                    "failed",
+                    "aborted" -> break
                 }
                 Thread.sleep(250L)
             }

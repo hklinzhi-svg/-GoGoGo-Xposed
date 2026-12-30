@@ -6,7 +6,7 @@ extra["compileSdkVersion"] = 36
 extra["minSdk"] = 27
 extra["targetSdkVersion"] = 36
 extra["versionCode"] = 45
-extra["versionName"] = "1.7.1"
+extra["versionName"] = "1.7.2"
 
 buildscript {
     repositories {
