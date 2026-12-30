@@ -305,11 +305,16 @@ object RootDeployer {
             // --- 先试 ptrace 注入 ---
             val sessionLHooker = prepareSessionLHooker(context)
             val sessionArg = if (sessionLHooker.isNullOrBlank()) "" else " -a ${shellQuote(sessionLHooker)}"
+            val targetSystemServerPid = systemServerPid()
             val cmd = "${injector.absolutePath} -P system_server -l ${initLoader.absolutePath} -n com.kail.location$sessionArg"
             val out = rootCmd(cmd, ROOT_INJECT_TIMEOUT_MS).trim()
             KailLog.i(null, TAG, "kail_inject -> $out")
             val injectorOk = out.contains("Inject ok")
-            val bootstrapSignal = if (injectorOk) waitForJavaBootstrapSignal(context) else null
+            val bootstrapSignal = if (injectorOk) {
+                waitForJavaBootstrapSignal(context, targetSystemServerPid)
+            } else {
+                null
+            }
             val ok = injectorOk && bootstrapSignal != null
             if (ok) {
                 val detail = "kail_inject 返回 Inject ok；$bootstrapSignal"
@@ -331,7 +336,8 @@ object RootDeployer {
             KailLog.w(null, TAG, "bootstrapInjection: ptrace 注入失败，尝试 Xposed 桥接")
 
             // --- ptrace 失败，回退到 Xposed 桥接 ---
-            val fallbackResult = tryXposedBridgeInjection(context)
+            val fallbackTargetPid = systemServerPid()
+            val fallbackResult = tryXposedBridgeInjection(context, fallbackTargetPid)
             if (fallbackResult) {
                 KailLog.i(null, TAG, "bootstrapInjection: Xposed 桥接成功 (ptrace fallback)")
                 return true to "Xposed 桥接加载 inject.dex 成功（ptrace 失败后回退）"
@@ -383,7 +389,7 @@ object RootDeployer {
      * Returns true when the module loaded the dex and the "oem_location"
      * binder subsequently appeared in ServiceManager.
      */
-    private fun tryXposedBridgeInjection(context: Context?): Boolean {
+    private fun tryXposedBridgeInjection(context: Context?, targetSystemServerPid: String): Boolean {
         val ctx = context ?: return false
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return false
@@ -422,15 +428,35 @@ object RootDeployer {
         // oem_location binder may be registered but SELinux blocks find from
         // untrusted_app on Android 14+, so check the state file instead.
         val deadline = System.currentTimeMillis() + 7000L
+        var lastIgnoredPid: String? = null
         while (System.currentTimeMillis() < deadline) {
             val state = rootCmd("cat $BOOTSTRAP_STATE_FILE 2>/dev/null", 1500L).trim()
-            if (state.contains("finished")) {
-                KailLog.i(null, TAG, "tryXposedBridge: injectdex_state shows finished")
-                return true
-            }
-            if (state.contains("error") || state.contains("aborted")) {
-                KailLog.w(null, TAG, "tryXposedBridge: injectdex_state shows failure: ${state.take(200)}")
-                return false
+            if (state.isNotBlank()) {
+                val values = parseKeyValue(state)
+                val statePid = values["pid"].orEmpty()
+                if (targetSystemServerPid.isNotBlank() && statePid != targetSystemServerPid) {
+                    if (lastIgnoredPid != statePid) {
+                        KailLog.w(null, TAG, "tryXposedBridge: ignoring state from pid=$statePid; target pid=$targetSystemServerPid")
+                        lastIgnoredPid = statePid
+                    }
+                    if (!isTargetSystemServerCurrent(targetSystemServerPid)) return false
+                } else {
+                    val events = state.lineSequence()
+                        .mapNotNull { line -> line.removePrefix("event=").takeIf { it != line } }
+                        .toList()
+                    val lastEvent = events.lastOrNull().orEmpty()
+                    if (lastEvent.contains("error", ignoreCase = true) || lastEvent.contains("aborted", ignoreCase = true)) {
+                        KailLog.w(null, TAG, "tryXposedBridge: injectdex_state shows failure: ${state.take(200)}")
+                        return false
+                    }
+                    if (lastEvent == "finished") {
+                        if (isTargetSystemServerCurrent(targetSystemServerPid)) {
+                            KailLog.i(null, TAG, "tryXposedBridge: injectdex_state shows finished for pid=$statePid")
+                            return true
+                        }
+                        return false
+                    }
+                }
             }
             Thread.sleep(300)
         }
@@ -438,43 +464,75 @@ object RootDeployer {
         return false
     }
 
-    private fun waitForJavaBootstrapSignal(context: Context?, timeoutMs: Long = 30_000L): String? {
+    private fun waitForJavaBootstrapSignal(
+        context: Context?,
+        targetSystemServerPid: String,
+        timeoutMs: Long = 30_000L
+    ): String? {
         val ackFile = context?.let { RootControlPaths.ackPath(it) } ?: RootControlPaths.LEGACY_ACK_PATH
         val deadline = System.currentTimeMillis() + timeoutMs
+        var lastIgnoredPid: String? = null
         while (System.currentTimeMillis() < deadline) {
             val ack = rootCmd("cat $ackFile 2>/dev/null", 1500L).trim()
             if (ack.isNotBlank()) {
-                val status = parseKeyValue(ack)["status"] ?: "unknown"
-                if (status.contains("error", ignoreCase = true) ||
+                val values = parseKeyValue(ack)
+                val ackPid = values["pid"].orEmpty()
+                val status = values["status"] ?: "unknown"
+                if (targetSystemServerPid.isNotBlank() && ackPid != targetSystemServerPid) {
+                    if (lastIgnoredPid != ackPid) {
+                        KailLog.w(null, TAG, "Ignoring bootstrap ack from pid=$ackPid; target pid=$targetSystemServerPid")
+                        lastIgnoredPid = ackPid
+                    }
+                    if (!isTargetSystemServerCurrent(targetSystemServerPid)) return null
+                } else if (
+                    status.contains("error", ignoreCase = true) ||
                     status.contains("failed", ignoreCase = true) ||
                     status.contains("aborted", ignoreCase = true)
                 ) {
                     KailLog.w(null, TAG, "Java bootstrap control ack reported failure: $ack")
                     return null
-                }
-                if (status != "unknown") {
-                    return "控制线程 ack=$status"
+                } else if (status != "unknown") {
+                    if (isTargetSystemServerCurrent(targetSystemServerPid)) {
+                        return "控制线程 ack=$status pid=$ackPid"
+                    }
+                    return null
                 }
             }
 
             val state = rootCmd("cat $BOOTSTRAP_STATE_FILE 2>/dev/null", 1500L).trim()
             if (state.isNotBlank()) {
-                val events = state.lineSequence()
-                    .mapNotNull { line -> line.removePrefix("event=").takeIf { it != line } }
-                    .toList()
-                val lastEvent = events.lastOrNull().orEmpty()
-                if (events.any { it.contains("root_location_control_start_called") || it.startsWith("add_service") || it == "finished" }) {
-                    return "Java bootstrap 已到达 $lastEvent"
-                }
-                if (lastEvent.contains("error", ignoreCase = true) || lastEvent.contains("aborted", ignoreCase = true)) {
-                    KailLog.w(null, TAG, "Java bootstrap reported failure: $lastEvent")
-                    return null
+                val values = parseKeyValue(state)
+                val statePid = values["pid"].orEmpty()
+                if (targetSystemServerPid.isNotBlank() && statePid != targetSystemServerPid) {
+                    if (lastIgnoredPid != statePid) {
+                        KailLog.w(null, TAG, "Ignoring bootstrap state from pid=$statePid; target pid=$targetSystemServerPid")
+                        lastIgnoredPid = statePid
+                    }
+                    if (!isTargetSystemServerCurrent(targetSystemServerPid)) return null
+                } else {
+                    val events = state.lineSequence()
+                        .mapNotNull { line -> line.removePrefix("event=").takeIf { it != line } }
+                        .toList()
+                    val lastEvent = events.lastOrNull().orEmpty()
+                    if (lastEvent.contains("error", ignoreCase = true) || lastEvent.contains("aborted", ignoreCase = true)) {
+                        KailLog.w(null, TAG, "Java bootstrap reported failure: $lastEvent")
+                        return null
+                    }
+                    if (events.any { it.contains("root_location_control_start_called") || it.startsWith("add_service") || it == "finished" }) {
+                        if (isTargetSystemServerCurrent(targetSystemServerPid)) {
+                            return "Java bootstrap 已到达 $lastEvent pid=$statePid"
+                        }
+                        return null
+                    }
                 }
             }
             Thread.sleep(250L)
         }
         return null
     }
+
+    private fun isTargetSystemServerCurrent(targetPid: String): Boolean =
+        targetPid.isBlank() || systemServerPid() == targetPid
 
     private fun parseKeyValue(raw: String): Map<String, String> {
         return raw.lineSequence().mapNotNull { line ->
@@ -999,8 +1057,10 @@ object RootDeployer {
                 val ack = parseKeyValue(rootCmd("cat $ackPath 2>/dev/null", 1500L))
                 when (ack["status"]) {
                     "applied" -> {
-                        alive = true
-                        break
+                        if (ack["pid"] == systemServerPid()) {
+                            alive = true
+                            break
+                        }
                     }
                     "error" -> break
                 }
@@ -1070,8 +1130,11 @@ object RootDeployer {
     }
 
     private fun systemServerPid(): String {
-        return rootCmd("pgrep -f system_server 2>/dev/null", 1500L).trim()
-            .lineSequence()
+        return rootCmd(
+            "pidof system_server 2>/dev/null || pgrep -f '^system_server$' 2>/dev/null",
+            1500L
+        ).trim()
+            .split(Regex("\\s+"))
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             ?: ""
